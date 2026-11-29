@@ -103,3 +103,16 @@ test("file read projects only a Core-selected read capability",()=>{
   assert.deepEqual(b.requiredScopes,["resources:read"]);
   assert.throws(()=>projectCoreOperationCatalog({operations:[{...row,requiredScopes:["resources:read","resources:write"]}]},spaceId));
 });
+
+
+test("Native Batch is a Core schema projection and exactly one generic invocation",()=>{
+  for(const op of ["batch_create","batch_update","batch_delete"]){
+    const row=operation("task",op,20);row.inputSchema.properties.data={type:"object",required:["operations"],properties:{operations:{type:"array",minItems:1,maxItems:20}}};row.inputSchema.required.push("data");
+    const result=projectCoreOperationCatalog({operations:[row]},spaceId),tool=result.tools[0];
+    assert.equal(tool.name,"lifespace."+op+".task");assert.deepEqual(tool.inputSchema,row.inputSchema);
+    assert.equal(tool.annotations.readOnlyHint,false);assert.equal(tool.annotations.destructiveHint,op!=="batch_create");
+    const input={spaceId,data:{operations:[{modelKey:"task",operation:op.slice(6)}]}};
+    assert.deepEqual(buildCoreOperation(result.bindings[tool.name],input).body,{arguments:input});
+    assert.throws(()=>projectCoreOperationCatalog({operations:[{...row,requiredScopes:["resources:read"]}]},spaceId));
+  }
+});
