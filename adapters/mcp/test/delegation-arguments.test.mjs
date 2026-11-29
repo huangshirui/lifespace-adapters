@@ -16,6 +16,7 @@ test("delegated tool publishes per-operation structural branches, including exac
   const branches=schema.allOf[0].oneOf;
   assert.deepEqual(branches.map(x=>x.title),[
     "relation_create","relation_get","relation_query","relation_delete",
+    "batch_create","batch_update","batch_delete",
     "file_read","file_upload","get","query","create","update","delete","action",
   ]);
   const read=branches.find(b=>b.title==="file_read");

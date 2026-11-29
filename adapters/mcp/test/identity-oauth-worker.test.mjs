@@ -628,7 +628,7 @@ test("modern tools/list and tools/call use per-request metadata and batched Core
   assert.equal(JSON.parse(result.content[0].text).items[0].title, "Synthetic only");
   const projections=f.calls.filter(x => x.path.endsWith("/_discovery/operations"));
   assert.equal(projections.length, 2);
-  assert.equal(new URL(projections[0].url).search,"");
+  assert.equal(new URL(projections[0].url).search,"?includeBatch=true");
   assert.equal(new URL(projections[1].url).search,"?modelKey=task&operation=query");
 });
 
