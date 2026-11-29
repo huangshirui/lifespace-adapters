@@ -4,9 +4,9 @@ const OP_REF=/^op_[a-f0-9]{64}$/u;
 const SPACE=/^spc_[A-Za-z0-9_-]+$/u;
 const MODEL=/^[a-z][a-z0-9_]{1,62}$/u;
 const ACTION=/^action:([a-z][a-z0-9_-]{0,62})$/u;
-const SIMPLE=new Set(["query","get","create","update","delete","file_read","file_upload","relation_create","relation_get","relation_query","relation_delete"]);
+const SIMPLE=new Set(["query","get","create","update","delete","batch_create","batch_update","batch_delete","file_read","file_upload","relation_create","relation_get","relation_query","relation_delete"]);
 const TOOL=/^[A-Za-z0-9_.-]{1,128}$/u;
-const MAX=128;
+const MAX=224;
 export function projectCoreOperationCatalog(payload,spaceId) {
   if(!SPACE.test(spaceId)||!payload||typeof payload!=="object"||Array.isArray(payload)
     ||!Array.isArray(payload.operations)||payload.operations.length>MAX)throw Error("Invalid Core operation catalog");
@@ -30,7 +30,7 @@ export function projectCoreOperationCatalog(payload,spaceId) {
       ||row.requiredScopes[0]!=="resources:read"
       ||(row.requiredScopes.length===2&&row.requiredScopes[1]!=="resources:write")
       ||(["query","get","file_read","relation_get","relation_query"].includes(row.operation)&&row.requiredScopes.length!==1)
-      ||(["create","update","delete","file_upload","relation_create","relation_delete"].includes(row.operation)&&row.requiredScopes.length!==2)
+      ||(["create","update","delete","batch_create","batch_update","batch_delete","file_upload","relation_create","relation_delete"].includes(row.operation)&&row.requiredScopes.length!==2)
       ||refs.has(row.operationRef))throw Error("Invalid or duplicate Core operation");
     refs.add(row.operationRef);
     const action=ACTION.exec(row.operation||"");
@@ -43,7 +43,7 @@ export function projectCoreOperationCatalog(payload,spaceId) {
     // from the current token's (possibly narrower) scopes.
     const securitySchemes=[{type:"oauth2",scopes:[...row.requiredScopes]}];
     projected.tools.push({name,title:row.title,description:row.description,
-      annotations:{readOnlyHint:read&&!action,destructiveHint:["update","delete"].includes(row.operation)
+      annotations:{readOnlyHint:read&&!action,destructiveHint:["update","delete","batch_update","batch_delete"].includes(row.operation)
         ||Boolean(action),idempotentHint:read&&!action&&row.operation!=="file_read",openWorldHint:false},
       securitySchemes,_meta:{securitySchemes:structuredClone(securitySchemes)},
       inputSchema:structuredClone(row.inputSchema)});

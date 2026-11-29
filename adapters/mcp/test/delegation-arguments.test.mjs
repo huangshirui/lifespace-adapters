@@ -16,6 +16,7 @@ test("delegated tool publishes per-operation structural branches, including exac
   const branches=schema.allOf[0].oneOf;
   assert.deepEqual(branches.map(x=>x.title),[
     "relation_create","relation_get","relation_query","relation_delete",
+    "batch_create","batch_update","batch_delete",
     "file_read","file_upload","get","query","create","update","delete","action",
   ]);
   const read=branches.find(b=>b.title==="file_read");
@@ -75,4 +76,13 @@ test("caller paths are diagnosable without saying if a hidden delegation or reco
     recordId:"per_synthetic",data:{}}).fieldPath,"data.version");
   assert.equal(error({...base,operation:"not_real"}).fieldPath,"operation");
   assert.equal(error({...base,operation:"get",recordId:"rec_synthetic",secret:"don't echo"}).fieldPath,"secret");
+});
+
+
+test("batch execution diagnostics check envelope consistency, not model semantics",()=>{
+  const args={delegationId:"dlg_synthetic",modelKey:"task",operation:"batch_create",data:{operations:[{modelKey:"task",operation:"create",data:{title:"synthetic"}}]}};
+  assert.equal(delegationExecutionArgumentProblem(args),null);
+  assert.equal(delegationExecutionArgumentProblem({...args,recordId:"rec_synthetic"}).fieldPath,"recordId");
+  assert.equal(delegationExecutionArgumentProblem({...args,data:{operations:[{modelKey:"event",operation:"create"}]}}).fieldPath,"data.operations");
+  assert.equal(delegationExecutionArgumentProblem({...args,data:{operations:[{modelKey:"task",operation:"delete"}]}}).fieldPath,"data.operations");
 });

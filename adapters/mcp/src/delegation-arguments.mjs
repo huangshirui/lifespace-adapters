@@ -8,7 +8,8 @@ const DELEGATION = /^dlg_[A-Za-z0-9_-]+$/u;
 const FIELD = /^[a-z][A-Za-z0-9]{0,62}$/u;
 const ACTION = /^action:[a-z][a-z0-9_-]{0,62}$/u;
 const RELATION_OPERATIONS=["relation_create","relation_get","relation_query","relation_delete"];
-const OPERATIONS = ["query","get","create","update","delete","file_read","file_upload",...RELATION_OPERATIONS];
+export const BATCH_OPERATIONS=["batch_create","batch_update","batch_delete"];
+const OPERATIONS = ["query","get","create","update","delete","file_read","file_upload",...RELATION_OPERATIONS,...BATCH_OPERATIONS];
 const object = x => x !== null && typeof x === "object" && !Array.isArray(x);
 const schemaString = pattern => ({type:"string",pattern});
 const recordId = schemaString("^(rec|per)_[A-Za-z0-9_-]+$");
@@ -53,6 +54,7 @@ export function delegationExecutionInputSchema() {
     allOf:[{oneOf:[
       ...RELATION_OPERATIONS.map(op=>branch(op,["targetDelegationId","data"],{targetDelegationId:schemaString("^dlg_[A-Za-z0-9_-]+$"),
         data:{type:"object",description:"Use the exact canonical approved relation input from describe_user_delegation."}})),
+      ...BATCH_OPERATIONS.map(op=>({...branch(op,["data"],{data:{type:"object",description:"Use the exact Core Batch input from describe_user_delegation; matching base operation approval and repeatable lifetime for multiple items."}}),not:{anyOf:[{required:["recordId"]},{required:["targetDelegationId"]}]}})),
       branch("file_read",["recordId","data"],{recordId,data:fileReadData}),
       branch("file_upload",["data"],{data:{oneOf:[uploadBegin,uploadComplete]}}),
       branch("get",["recordId"],{recordId}),
@@ -104,6 +106,13 @@ export function delegationExecutionArgumentProblem(args) {
     return absent(args,"recordId")||validData(args);
   }
   if(args.targetDelegationId!==undefined)return unexpected("targetDelegationId");
+  if(BATCH_OPERATIONS.includes(op)){
+    const issue=absent(args,"recordId")||validData(args);if(issue)return issue;
+    if(!Array.isArray(args.data.operations))return invalid("data.operations","Use the exact Core Batch input schema.");
+    if(args.data.operations.some(item=>!object(item)||item.modelKey!==args.modelKey||item.operation!==op.slice(6)))
+      return invalid("data.operations","Every item must match the selected model and base operation.");
+    return null;
+  }
   if(op==="file_read"){
     const record=validRecord(args);if(record)return record;
     const data=validData(args);if(data)return data;

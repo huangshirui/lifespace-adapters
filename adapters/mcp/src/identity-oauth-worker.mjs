@@ -1,5 +1,5 @@
 import { projectCoreOperationCatalog, buildCoreOperation } from "./generic-operation-projection.mjs";
-import { delegationExecutionInputSchema, delegationExecutionArgumentProblem } from "./delegation-arguments.mjs";
+import { BATCH_OPERATIONS, delegationExecutionInputSchema, delegationExecutionArgumentProblem } from "./delegation-arguments.mjs";
 
 // New Identity-owned OAuth MCP Resource Server. Not the retired Access
 // Managed OAuth Preview. This layer never exchanges CF Access assertions,
@@ -252,15 +252,16 @@ async function coreJson(env, coreToken, path, method = "GET", body, delegationId
       || method === "GET" && /\/arq_[a-f0-9]{32}$/u.test(path));
   const catalogUrl=new URL("https://core.internal"+path);
   const catalogParams=catalogUrl.searchParams;
-  const catalogModel=catalogParams.get("modelKey"),catalogOperation=catalogParams.get("operation"),catalogMode=catalogParams.get("mode");
+  const catalogModel=catalogParams.get("modelKey"),catalogOperation=catalogParams.get("operation"),catalogMode=catalogParams.get("mode"),includeBatch=catalogParams.get("includeBatch");
   const validCatalogFilter=!catalogUrl.search||(
-    [...catalogParams.keys()].every(k=>k==="modelKey"||k==="operation"||k==="mode")
+    [...catalogParams.keys()].every(k=>k==="modelKey"||k==="operation"||k==="mode"||k==="includeBatch")
     &&catalogParams.getAll("modelKey").length<=1&&catalogParams.getAll("operation").length<=1
-    &&catalogParams.getAll("mode").length<=1
+    &&catalogParams.getAll("mode").length<=1&&catalogParams.getAll("includeBatch").length<=1
+    &&(includeBatch===null||(includeBatch==="true"&&!trustedResource&&!delegationId&&catalogMode===null))
     &&(catalogMode===null||catalogMode==="delegation_request"||(catalogMode==="configuration"&&Boolean(trustedResource)&&!delegationId))
-    &&(catalogMode==="delegation_request"||catalogMode==="configuration"||catalogModel!==null)
+    &&(catalogMode==="delegation_request"||catalogMode==="configuration"||catalogModel!==null||includeBatch==="true")
     &&(catalogModel===null||/^[a-z][a-z0-9_]{1,62}$/u.test(catalogModel))
-    &&(catalogOperation===null||(catalogModel!==null&&/^(query|get|create|update|delete|file_read|file_upload|relation_create|relation_get|relation_query|relation_delete|action:[a-z][a-z0-9_-]{0,62})$/u.test(catalogOperation))));
+    &&(catalogOperation===null||(catalogModel!==null&&/^(query|get|create|update|delete|batch_create|batch_update|batch_delete|file_read|file_upload|relation_create|relation_get|relation_query|relation_delete|action:[a-z][a-z0-9_-]{0,62})$/u.test(catalogOperation))));
   const genericCatalog = /^\/api\/v1\/spaces\/spc_[A-Za-z0-9_-]+\/_discovery\/operations$/u.test(catalogUrl.pathname)
     && method==="GET"&&validCatalogFilter&&!catalogUrl.hash;
   const genericCommand = /^\/api\/v1\/spaces\/spc_[A-Za-z0-9_-]+\/_operations\/op_[a-f0-9]{64}\/invoke$/u.test(path)
@@ -294,6 +295,8 @@ async function coreJson(env, coreToken, path, method = "GET", body, delegationId
     && /^\/api\/v1\/spaces\/spc_[A-Za-z0-9_-]+\/models\/[a-z][a-z0-9_]{1,62}\/records\/rec_[A-Za-z0-9_-]+\/file-downloads$/u.test(path);
   const delegatedFileUpload=Boolean(delegationId)&&method==="POST"
     && /^\/api\/v1\/spaces\/spc_[A-Za-z0-9_-]+\/models\/[a-z][a-z0-9_]{1,62}\/file-uploads(?:\/upl_[a-f0-9]{32}\/complete)?$/u.test(path);
+  const delegatedBatch=Boolean(delegationId)&&!trustedResource&&method==="POST"
+    && /^\/api\/v1\/spaces\/spc_[A-Za-z0-9_-]+\/models\/batch$/u.test(path);
   const relationUrl=new URL("https://core.internal"+path);
   const relationPath=/^\/api\/v1\/spaces\/spc_[A-Za-z0-9_-]+\/semantic-relations(?:\/(rel_[A-Za-z0-9_-]+))?$/u.exec(relationUrl.pathname);
   const delegatedRelation=Boolean(relationPath&&delegationId&&targetDelegationId&&!trustedResource
@@ -302,7 +305,7 @@ async function coreJson(env, coreToken, path, method = "GET", body, delegationId
       ["sourceModelKey","sourceRecordId","targetModelKey","targetRecordId","predicate","limit","cursor","hydrate"].includes(k))
       ||!relationUrl.search&&(method==="POST"&&!relationPath[1]||method==="DELETE"&&relationPath[1])));
   if(targetDelegationId&&!delegatedRelation)return {error:"CORE_PATH_REJECTED"};
-  if (!delegatedRelation && !delegatedFileUpload && !delegatedFileRead && !genericCatalog && !authorityEligibility && !genericCommand && !delegatedAction && !delegatedPerson && !oauthRequest && !recordGet && !mutationPath && !/^\/api\/v1\/(me\/_discovery\/inventory|spaces\/spc_[A-Za-z0-9_-]+\/(?:_discovery\/models\/(?:batch|[a-z][a-z0-9_-]*)|models\/[a-z][a-z0-9_-]*\/records\/query))$/u.test(path)) {
+  if (!delegatedBatch && !delegatedRelation && !delegatedFileUpload && !delegatedFileRead && !genericCatalog && !authorityEligibility && !genericCommand && !delegatedAction && !delegatedPerson && !oauthRequest && !recordGet && !mutationPath && !/^\/api\/v1\/(me\/_discovery\/inventory|spaces\/spc_[A-Za-z0-9_-]+\/(?:_discovery\/models\/(?:batch|[a-z][a-z0-9_-]*)|models\/[a-z][a-z0-9_-]*\/records\/query))$/u.test(path)) {
     return { error: "CORE_PATH_REJECTED" };
   }
   let response;
@@ -320,11 +323,12 @@ async function coreJson(env, coreToken, path, method = "GET", body, delegationId
     });
   } catch { return { error: "CORE_UNAVAILABLE" }; }
   if (!response.ok) {
+    if(genericCatalog&&includeBatch==="true"&&response.status===400)return {error:"CORE_BATCH_DISCOVERY_UNSUPPORTED"};
     // An invalid Canonical Query is a caller error, not a Core outage.
     // Never forward Core's raw error body: it may contain private details.
-    if ((genericCommand || delegatedRelation || delegatedFileUpload || delegatedFileRead || delegatedAction || delegatedPerson || path.endsWith("/records/query") || mutationPath)
+    if ((genericCommand || delegatedBatch || delegatedRelation || delegatedFileUpload || delegatedFileRead || delegatedAction || delegatedPerson || path.endsWith("/records/query") || mutationPath)
       && (response.status === 400 || response.status === 422)) {
-      const errorCode = (genericCommand || delegatedRelation || delegatedFileUpload || delegatedFileRead || delegatedAction || delegatedPerson)
+      const errorCode = (genericCommand || delegatedBatch || delegatedRelation || delegatedFileUpload || delegatedFileRead || delegatedAction || delegatedPerson)
         ? "INVALID_OPERATION_ARGUMENTS" : mutationPath ? "INVALID_MUTATION_ARGUMENTS" : "INVALID_QUERY_ARGUMENTS";
       // A canonical Core input error, after successful current authorization,
       // may expose a bounded field path. Never forward arbitrary Core error text,
@@ -376,7 +380,7 @@ async function coreJson(env, coreToken, path, method = "GET", body, delegationId
 // These selectors are protocol name parsing, not a derivation of permissions
 // or Core's opaque reference. Core owns the current filtered descriptors.
 function toolSelector(name){
-  const simple=/^lifespace\.(query|get|create|update|delete|file_read|file_upload)\.([a-z][a-z0-9_]{1,62})$/u.exec(name);
+  const simple=/^lifespace\.(query|get|create|update|delete|batch_create|batch_update|batch_delete|file_read|file_upload)\.([a-z][a-z0-9_]{1,62})$/u.exec(name);
   if(simple)return {modelKey:simple[2],operation:simple[1]};
   const action=/^lifespace\.action\.([a-z][a-z0-9_]{1,62})\.([a-z][a-z0-9_-]{0,62})$/u.exec(name);
   return action?{modelKey:action[1],operation:"action:"+action[2]}:null;
@@ -384,7 +388,9 @@ function toolSelector(name){
 async function currentToolProjection(env,coreToken,selectedSpace,filter){
   const path="/api/v1/spaces/"+encodeURIComponent(selectedSpace)+"/_discovery/operations"
     +(filter?"?"+new URLSearchParams(filter).toString():"");
-  const response=await coreJson(env,coreToken,path);
+  let response=await coreJson(env,coreToken,path);
+  if(response.error==="CORE_BATCH_DISCOVERY_UNSUPPORTED"&&filter?.includeBatch==="true")
+    response=await coreJson(env,coreToken,path.split("?")[0]);
   if(response.error)return response;
   try{return {projected:projectCoreOperationCatalog(response.payload?.data,selectedSpace)};}
   catch{return {error:"CORE_OPERATION_CATALOG_INVALID"};}
@@ -401,6 +407,7 @@ const READ_DELEGATED_OPS=["query","get","file_read","relation_get","relation_que
 const DELEGATED_ACTION = /^action:([a-z][a-z0-9_-]{0,62})$/u;
 const delegatedOp = value => typeof value === "string"
   && (DELEGATED_OPS.includes(value) || DELEGATED_ACTION.test(value));
+const delegatedExecutionOp=value=>delegatedOp(value)||BATCH_OPERATIONS.includes(value);
 const delegatedOpSchema = {oneOf:[
   {type:"string",enum:DELEGATED_OPS},
   {type:"string",pattern:"^action:[a-z][a-z0-9_-]{0,62}$"},
@@ -557,16 +564,16 @@ function userDelegationTools() {
     { name:"lifespace.describe_user_delegation",
       ...oauthToolSecurity(),
       title:"Describe Approved LifeSpace Operation",
-      description:"Get the current canonical input schema for one already-approved exact operation, including required fields, types and version when applicable. Use before constructing execute_user_delegation arguments. Does not consume a single use, request approval, read records or grant authority.",
+      description:"Get the current canonical input schema for one already-approved exact operation, including required fields, types and version when applicable. Use before constructing execute_user_delegation arguments. For Native Batch use batch_create, batch_update or batch_delete with the matching base operation approval. Does not consume a single use, request approval, read records or grant authority.",
       annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
       inputSchema:{type:"object",additionalProperties:false,required:["delegationId","modelKey","operation"],
         properties:{delegationId:{type:"string",pattern:"^dlg_[A-Za-z0-9_-]+$"},
-          modelKey:{type:"string",pattern:"^[a-z][a-z0-9_]{1,62}$"},operation:delegatedOpSchema}},
+          modelKey:{type:"string",pattern:"^[a-z][a-z0-9_]{1,62}$"},operation:{oneOf:[{type:"string",enum:[...DELEGATED_OPS,...BATCH_OPERATIONS]},{type:"string",pattern:"^action:[a-z][a-z0-9_-]{0,62}$"}]}}},
     },
     { name: "lifespace.execute_user_delegation",
       ...oauthToolSecurity(),
       title: "Execute Account-Approved LifeSpace User Delegation",
-      description: "Execute an exact Core model operation under a Delegation independently approved by the signed-in LifeSpace Account User. Account selects one-use, bounded time-limited repeat, or until-revoked lifetime; the Agent cannot choose or widen it. Native/Person and Provider-backed External operations stay restricted by current OAuth, User/Agent, Space, Model and policy authority; Core rejects revoked, expired, used, or cross-operation Delegations. External one-use write authority is consumed before the single Provider attempt, including on failure; repeated grants permit independently authorized attempts without exactly-once guarantees. For file_read, provide top-level recordId and data.fieldKey + data.fileId (linked File); Core returns a short-lived direct download URL. For file_upload, use data.phase=begin with fieldKey, optional data.recordId, name, contentType and size; PUT directly using the returned URL and headers, then data.phase=complete with uploadId. Upload requires timed or until-revoked Delegation and does not grant record mutation. After complete, preserve the returned fil_* ID: if subsequent create/update fails, repair its model fields and reuse the same File ID rather than uploading again. For relation_create/get/query/delete, obtain the canonical input from describe_user_delegation and supply the separately approved target get Delegation as targetDelegationId. Relation deletion removes only the edge. Before creating or updating, call describe_user_delegation with the matching approved selector to obtain the current canonical input schema. Send only the required mutation metadata and changed fields for PATCH where the returned contract specifies this; never guess model-specific fields or enums. Treat signed URLs as secrets; do not persist or share them.",
+      description: "Execute an exact Core model operation under a Delegation independently approved by the signed-in LifeSpace Account User. Account selects one-use, bounded time-limited repeat, or until-revoked lifetime; the Agent cannot choose or widen it. Native/Person and Provider-backed External operations stay restricted by current OAuth, User/Agent, Space, Model and policy authority; Core rejects revoked, expired, used, or cross-operation Delegations. External one-use write authority is consumed before the single Provider attempt, including on failure; repeated grants permit independently authorized attempts without exactly-once guarantees. For file_read, provide top-level recordId and data.fieldKey + data.fileId (linked File); Core returns a short-lived direct download URL. For file_upload, use data.phase=begin with fieldKey, optional data.recordId, name, contentType and size; PUT directly using the returned URL and headers, then data.phase=complete with uploadId. Upload requires timed or until-revoked Delegation and does not grant record mutation. After complete, preserve the returned fil_* ID: if subsequent create/update fails, repair its model fields and reuse the same File ID rather than uploading again. For relation_create/get/query/delete, obtain the canonical input from describe_user_delegation and supply the separately approved target get Delegation as targetDelegationId. Relation deletion removes only the edge. For Native Batch, request approval of the matching base create/update/delete, then describe and execute batch_create/batch_update/batch_delete with the same delegationId and canonical data.operations. Multiple items require repeatable approval; one-use never grants multiple writes. Before creating or updating, call describe_user_delegation with the matching approved selector to obtain the current canonical input schema. Send only the required mutation metadata and changed fields for PATCH where the returned contract specifies this; never guess model-specific fields or enums. Treat signed URLs as secrets; do not persist or share them.",
       annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:false},
       inputSchema:delegationExecutionInputSchema(),
     },
@@ -576,8 +583,12 @@ function delegatedCoreOperation(spaceId, args) {
   if (!args || typeof args !== "object" || Array.isArray(args)
     || Object.keys(args).some(k => !["delegationId","targetDelegationId","modelKey","operation","recordId","data"].includes(k))
     || !DELEGATION_ID.test(args.delegationId||"") || !DELEGATION_MODEL.test(args.modelKey||"")
-    || !delegatedOp(args.operation)) return null;
+    || !delegatedExecutionOp(args.operation)) return null;
   const id=args.recordId;
+  if(BATCH_OPERATIONS.includes(args.operation)){
+    if(delegationExecutionArgumentProblem(args))return null;
+    return {method:"POST",path:"/api/v1/spaces/"+encodeURIComponent(spaceId)+"/models/batch",body:args.data};
+  }
   if(RELATION_OPS.includes(args.operation)){
     if(id!==undefined||args.modelKey==="person"||typeof args.targetDelegationId!=="string"
       ||!DELEGATION_ID.test(args.targetDelegationId)||args.targetDelegationId===args.delegationId
@@ -1045,7 +1056,7 @@ export async function handleIdentityOAuthMcp(request, env) {
       || Object.keys(message.params).some(key => key !== "cursor" && !(modern && key === "_meta")) || message.params.cursor)) {
       return rpcError(message.id, -32602, "Unsupported pagination parameters");
     }
-    const current=await currentToolProjection(env,execution.token,authorized.context.spaceId);
+    const current=await currentToolProjection(env,execution.token,authorized.context.spaceId,{includeBatch:"true"});
     if(current.error)return json({error:current.error},503);
     return rpcResult(message.id, { tools: [...current.projected.tools,
       ...(authorized.context.mayRequestDelegation ? userDelegationTools() : [])],
@@ -1144,7 +1155,7 @@ export async function handleIdentityOAuthMcp(request, env) {
       ||Object.keys(args).sort().join(",")!=="delegationId,modelKey,operation"
       ||typeof args.delegationId!=="string"||!DELEGATION_ID.test(args.delegationId)
       ||typeof args.modelKey!=="string"||!DELEGATION_MODEL.test(args.modelKey)
-      ||!delegatedOp(args.operation))
+      ||!delegatedExecutionOp(args.operation))
       return rpcError(message.id,-32602,"Exact approved Delegation selector, model and operation are required");
     const token=await coreExecution(authorized,request,config,env,args.delegationId);
     if(token.error)return json({error:token.error},503);
