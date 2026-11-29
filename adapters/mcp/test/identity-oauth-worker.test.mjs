@@ -433,6 +433,11 @@ function connectedFixture({ denied = false, wrongSpace = false, invalidExchange 
         return Response.json({data:{id:"arq_"+ "f".repeat(32),status:"pending",approvalUrl:"https://account.example.test/delegation?request_id=arq_"+ "f".repeat(32),
           ...(v.operations?{operations:v.operations}:{modelKey:v.modelKey,operation:v.operation})}});
       }
+      if(mayDelegate && path==="/api/v1/spaces/spc_synthetic/models/batch"){
+        assert.equal(init.method,"POST");assert.equal(init.headers["x-lifespace-delegation-id"],"dlg_synthetic");
+        if(denied)return Response.json({error:"private denial"},{status:403});
+        return Response.json({data:{items:JSON.parse(init.body).operations.map((_,index)=>({index,status:"succeeded"}))}});
+      }
       if(mayDelegate&&/^\/api\/v1\/spaces\/spc_synthetic\/semantic-relations(?:\/rel_synthetic)?$/u.test(path)){
         assert.equal(init.headers["x-lifespace-delegation-id"],"dlg_synthetic");
         assert.equal(init.headers["x-lifespace-target-delegation-id"],"dlg_target");
@@ -1769,4 +1774,31 @@ test("native file_upload projects signed PUT session and completion without tran
     assert.ok(!JSON.stringify(result).includes(url));
   }
   assert.equal(transfers,0);
+});
+
+
+test("OAuth MCP Batch direct and represented calls forward once and preserve the canonical payload",async()=>{
+  const options={mutations:true,advertisedAccess:["read","write"],oauthScopes:"resources:read resources:write",mcpOperations:["batch_create"]};
+  const data={atomicConsistency:false,operations:[{modelKey:"task",operation:"create",data:{name:"Synthetic one"}},{modelKey:"task",operation:"create",data:{name:"Synthetic two"}}]};
+  const call=(f,name,args)=>handleIdentityOAuthMcp(rpc("tools/call",{params:{name,arguments:args}}),f.env);
+  const direct=connectedFixture(options);
+  const listed=await handleIdentityOAuthMcp(rpc("tools/list"),direct.env);
+  assert.ok((await listed.json()).result.tools.some(t=>t.name==="lifespace.batch_create.task"));
+  const dr=await (await call(direct,"lifespace.batch_create.task",{spaceId:"spc_synthetic",data})).json();
+  assert.notEqual(dr.result?.isError,true);assert.ok(dr.result);
+  const invocations=direct.calls.filter(x=>x.service==="CORE"&&x.path.endsWith("/invoke"));
+  assert.equal(invocations.length,1);assert.deepEqual(JSON.parse(invocations[0].init.body),{arguments:{spaceId:"spc_synthetic",data}});
+  const represented=connectedFixture({...options,mayDelegate:true,zeroDirectCatalog:true});
+  const args={delegationId:"dlg_synthetic",modelKey:"task",operation:"batch_create"};
+  const desc=await (await call(represented,"lifespace.describe_user_delegation",args)).json();
+  assert.notEqual(desc.result?.isError,true);assert.ok(desc.result);
+  const result=await (await call(represented,"lifespace.execute_user_delegation",{...args,data})).json();
+  assert.notEqual(result.result?.isError,true);assert.equal(JSON.parse(result.result.content[0].text).items.length,2);
+  const batches=represented.calls.filter(x=>x.path.endsWith("/models/batch"));
+  assert.equal(batches.length,1);assert.deepEqual(JSON.parse(batches[0].init.body),data);
+  const bad=await (await call(represented,"lifespace.execute_user_delegation",{...args,data:{operations:[{modelKey:"other",operation:"create",data:{}}]}})).json();
+  assert.equal(bad.error.code,-32602);assert.equal(represented.calls.filter(x=>x.path.endsWith("/models/batch")).length,1);
+  const denied=connectedFixture({...options,mayDelegate:true,denied:true});
+  const refused=await (await call(denied,"lifespace.execute_user_delegation",{...args,data})).json();
+  assert.equal(refused.result.isError,true);assert.ok(!JSON.stringify(refused).includes("private denial"));
 });
