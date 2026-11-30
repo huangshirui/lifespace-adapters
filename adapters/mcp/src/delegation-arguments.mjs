@@ -76,7 +76,7 @@ export function delegationExecutionInputSchema() {
         operation:{type:"string",pattern:"^action:[a-z][a-z0-9_-]{0,62}$"},
         recordId,data:{type:"object"},
       }},
-    ]}],
+    ]},{if:{properties:{operation:{enum:CONTENT_OPERATIONS}}},else:{not:{required:["entryId"]}}}],
   };
 }
 const problem = (code,fieldPath,repair) => ({code,fieldPath,repair});
