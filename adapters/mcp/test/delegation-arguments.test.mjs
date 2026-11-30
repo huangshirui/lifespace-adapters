@@ -17,6 +17,7 @@ test("delegated tool publishes per-operation structural branches, including exac
   assert.deepEqual(branches.map(x=>x.title),[
     "relation_create","relation_get","relation_query","relation_delete",
     "batch_create","batch_update","batch_delete",
+    "content_list","content_create","content_update","content_delete","content_file_read","content_file_upload",
     "file_read","file_upload","get","query","create","update","delete","action",
   ]);
   const read=branches.find(b=>b.title==="file_read");
@@ -85,4 +86,23 @@ test("batch execution diagnostics check envelope consistency, not model semantic
   assert.equal(delegationExecutionArgumentProblem({...args,recordId:"rec_synthetic"}).fieldPath,"recordId");
   assert.equal(delegationExecutionArgumentProblem({...args,data:{operations:[{modelKey:"event",operation:"create"}]}}).fieldPath,"data.operations");
   assert.equal(delegationExecutionArgumentProblem({...args,data:{operations:[{modelKey:"task",operation:"delete"}]}}).fieldPath,"data.operations");
+});
+
+test("Content approval argument envelope requires the parent and exact entry selector",()=>{
+  const recordId="rec_synthetic",entryId="cnt_"+"c".repeat(32);
+  const sample={...base,recordId};
+  const branches=delegationExecutionInputSchema().allOf[0].oneOf;
+  for(const operation of ["content_update","content_delete","content_file_read"]){
+    const args={...sample,operation,entryId,...(operation==="content_file_read"?{}:{data:{version:1}})};
+    assert.equal(error(args),null);
+    assert.equal(error({...args,entryId:undefined}).fieldPath,"entryId");
+    assert.equal(error({...args,recordId:undefined}).fieldPath,"recordId");
+    assert.equal(error({...args,modelKey:"person"}).fieldPath,"modelKey");
+    assert.ok(branches.find(b=>b.title===operation).required.includes("entryId"));
+  }
+  assert.equal(error({...sample,operation:"content_list"}),null);
+  assert.equal(error({...sample,operation:"content_list",entryId}).fieldPath,"entryId");
+  assert.equal(error({...sample,operation:"content_file_read",entryId,data:{}}).fieldPath,"data");
+  assert.equal(error({...sample,operation:"get",entryId}).fieldPath,"entryId");
+  assert.equal(error({...sample,operation:"content_file_upload",data:{phase:"begin",name:"sample.txt",contentType:"text/plain",size:4}}),null);
 });

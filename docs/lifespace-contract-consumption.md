@@ -196,3 +196,8 @@ Development-only Agent Direct CRUD is gated by Staging + explicit read/write
 OAuth consent + Core's exact current model contract and authority preview.
 Production remains read-only; User Delegation is not implicitly enabled.
 Contract, argument and deployment details: [MCP adapter](mcp-adapter.md).
+
+
+## Optional Content operations (development candidate)
+
+Content is an independently useful, reusable LifeSpace record child capability for REST consumers and protocol adapters, not an MCP data model. Core owns storage, types, parent authority, independent version and Change evidence, file binding, current model capability and operation selection. The existing generic catalog provides six new operation names: content_list, content_create, content_update, content_delete, content_file_read, content_file_upload. The Adapter projects the current Core descriptors and forwards arguments (including parent recordId and, for applicable operations, entryId); exact represented execution maps the approved operation to the canonical child route. No Adapter-owned Content metadata, grants, or file bytes. The adapter supports old catalogs without Content; the feature requires a compatible Core/Account and explicit selection. Candidate only, not deployment evidence.

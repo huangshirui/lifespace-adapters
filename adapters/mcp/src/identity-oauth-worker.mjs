@@ -1,5 +1,5 @@
 import { projectCoreOperationCatalog, buildCoreOperation } from "./generic-operation-projection.mjs";
-import { BATCH_OPERATIONS, delegationExecutionInputSchema, delegationExecutionArgumentProblem } from "./delegation-arguments.mjs";
+import { CONTENT_OPERATIONS, BATCH_OPERATIONS, delegationExecutionInputSchema, delegationExecutionArgumentProblem } from "./delegation-arguments.mjs";
 
 // New Identity-owned OAuth MCP Resource Server. Not the retired Access
 // Managed OAuth Preview. This layer never exchanges CF Access assertions,
@@ -261,7 +261,7 @@ async function coreJson(env, coreToken, path, method = "GET", body, delegationId
     &&(catalogMode===null||catalogMode==="delegation_request"||(catalogMode==="configuration"&&Boolean(trustedResource)&&!delegationId))
     &&(catalogMode==="delegation_request"||catalogMode==="configuration"||catalogModel!==null||includeBatch==="true")
     &&(catalogModel===null||/^[a-z][a-z0-9_]{1,62}$/u.test(catalogModel))
-    &&(catalogOperation===null||(catalogModel!==null&&/^(query|get|create|update|delete|batch_create|batch_update|batch_delete|file_read|file_upload|relation_create|relation_get|relation_query|relation_delete|action:[a-z][a-z0-9_-]{0,62})$/u.test(catalogOperation))));
+    &&(catalogOperation===null||(catalogModel!==null&&/^(query|get|create|update|delete|batch_create|batch_update|batch_delete|file_read|file_upload|content_list|content_create|content_update|content_delete|content_file_read|content_file_upload|relation_create|relation_get|relation_query|relation_delete|action:[a-z][a-z0-9_-]{0,62})$/u.test(catalogOperation))));
   const genericCatalog = /^\/api\/v1\/spaces\/spc_[A-Za-z0-9_-]+\/_discovery\/operations$/u.test(catalogUrl.pathname)
     && method==="GET"&&validCatalogFilter&&!catalogUrl.hash;
   const genericCommand = /^\/api\/v1\/spaces\/spc_[A-Za-z0-9_-]+\/_operations\/op_[a-f0-9]{64}\/invoke$/u.test(path)
@@ -380,7 +380,7 @@ async function coreJson(env, coreToken, path, method = "GET", body, delegationId
 // These selectors are protocol name parsing, not a derivation of permissions
 // or Core's opaque reference. Core owns the current filtered descriptors.
 function toolSelector(name){
-  const simple=/^lifespace\.(query|get|create|update|delete|batch_create|batch_update|batch_delete|file_read|file_upload)\.([a-z][a-z0-9_]{1,62})$/u.exec(name);
+  const simple=/^lifespace\.(query|get|create|update|delete|batch_create|batch_update|batch_delete|file_read|file_upload|content_list|content_create|content_update|content_delete|content_file_read|content_file_upload)\.([a-z][a-z0-9_]{1,62})$/u.exec(name);
   if(simple)return {modelKey:simple[2],operation:simple[1]};
   const action=/^lifespace\.action\.([a-z][a-z0-9_]{1,62})\.([a-z][a-z0-9_-]{0,62})$/u.exec(name);
   return action?{modelKey:action[1],operation:"action:"+action[2]}:null;
@@ -402,8 +402,8 @@ const DELEGATION_MODEL = /^[a-z][a-z0-9_]{1,62}$/u;
 const DELEGATION_ID = /^dlg_[A-Za-z0-9_-]+$/u;
 const REQUEST_ID = /^arq_[a-f0-9]{32}$/u;
 const RELATION_OPS=["relation_create","relation_get","relation_query","relation_delete"];
-const DELEGATED_OPS = ["get", "query", "create", "update", "delete", "file_read", "file_upload",...RELATION_OPS];
-const READ_DELEGATED_OPS=["query","get","file_read","relation_get","relation_query"];
+const DELEGATED_OPS = ["get", "query", "create", "update", "delete", "file_read", "file_upload",...RELATION_OPS,...CONTENT_OPERATIONS];
+const READ_DELEGATED_OPS=["query","get","file_read","content_list","content_file_read","relation_get","relation_query"];
 const DELEGATED_ACTION = /^action:([a-z][a-z0-9_-]{0,62})$/u;
 const delegatedOp = value => typeof value === "string"
   && (DELEGATED_OPS.includes(value) || DELEGATED_ACTION.test(value));
@@ -581,10 +581,35 @@ function userDelegationTools() {
 }
 function delegatedCoreOperation(spaceId, args) {
   if (!args || typeof args !== "object" || Array.isArray(args)
-    || Object.keys(args).some(k => !["delegationId","targetDelegationId","modelKey","operation","recordId","data"].includes(k))
+    || Object.keys(args).some(k => !["delegationId","targetDelegationId","modelKey","operation","recordId","entryId","data"].includes(k))
     || !DELEGATION_ID.test(args.delegationId||"") || !DELEGATION_MODEL.test(args.modelKey||"")
     || !delegatedExecutionOp(args.operation)) return null;
   const id=args.recordId;
+  if(CONTENT_OPERATIONS.includes(args.operation)){
+    if(delegationExecutionArgumentProblem(args))return null;
+    const root="/api/v1/spaces/"+encodeURIComponent(spaceId)+"/models/"+encodeURIComponent(args.modelKey)+"/records/"+encodeURIComponent(id)+"/content";
+    const op=args.operation,data=args.data??{};
+    if(op==="content_list"){
+      if(Object.keys(data).some(k=>!["limit","cursor"].includes(k)))return null;
+      const q=new URLSearchParams();
+      if(data.limit!==undefined){if(!Number.isSafeInteger(data.limit)||data.limit<1||data.limit>100)return null;q.set("limit",String(data.limit));}
+      if(data.cursor!==undefined){if(typeof data.cursor!=="string"||!data.cursor||data.cursor.length>1024)return null;q.set("cursor",data.cursor);}
+      return {method:"GET",path:root+(q.size?"?"+q:"")};
+    }
+    if(op==="content_create")return {method:"POST",path:root,body:data};
+    if(op==="content_update"||op==="content_delete")return {method:op==="content_update"?"PATCH":"DELETE",path:root+"/"+encodeURIComponent(args.entryId),body:data};
+    if(op==="content_file_read")return {method:"POST",path:root+"/"+encodeURIComponent(args.entryId)+"/file-download"};
+    if(op==="content_file_upload"){
+      if(data.phase==="begin"&&Object.keys(data).every(k=>["phase","name","contentType","size"].includes(k))){
+        const {phase,...payload}=data;return {method:"POST",path:root+"/file-uploads",body:payload};
+      }
+      if(data.phase==="complete"&&Object.keys(data).length===2&&typeof data.uploadId==="string"&&/^upl_[a-f0-9]{32}$/u.test(data.uploadId))
+        return {method:"POST",path:root+"/file-uploads/"+encodeURIComponent(data.uploadId)+"/complete"};
+      return null;
+    }
+    return null;
+  }
+  if(args.entryId!==undefined)return null;
   if(BATCH_OPERATIONS.includes(args.operation)){
     if(delegationExecutionArgumentProblem(args))return null;
     return {method:"POST",path:"/api/v1/spaces/"+encodeURIComponent(spaceId)+"/models/batch",body:args.data};
@@ -1140,7 +1165,7 @@ export async function handleIdentityOAuthMcp(request, env) {
           ||row.requiredScopes[0]!=="resources:read"||new Set(row.requiredScopes).size!==row.requiredScopes.length
           ||row.requiredScopes.some(scope=>!["resources:read","resources:write"].includes(scope)||!authorized.context.scopes.includes(scope))
           ||(READ_DELEGATED_OPS.includes(row.operation)&&row.requiredScopes.length!==1)
-          ||(["create","update","delete","file_upload","relation_create","relation_delete"].includes(row.operation)&&row.requiredScopes.length!==2))return true;
+          ||(["create","update","delete","file_upload","content_create","content_update","content_delete","content_file_upload","relation_create","relation_delete"].includes(row.operation)&&row.requiredScopes.length!==2))return true;
         const key=row.modelKey+":"+row.operation;
         if(seen.has(key))return true;
         seen.add(key);return false;

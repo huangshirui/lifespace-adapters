@@ -8,8 +8,9 @@ const DELEGATION = /^dlg_[A-Za-z0-9_-]+$/u;
 const FIELD = /^[a-z][A-Za-z0-9]{0,62}$/u;
 const ACTION = /^action:[a-z][a-z0-9_-]{0,62}$/u;
 const RELATION_OPERATIONS=["relation_create","relation_get","relation_query","relation_delete"];
+export const CONTENT_OPERATIONS=["content_list","content_create","content_update","content_delete","content_file_read","content_file_upload"];
 export const BATCH_OPERATIONS=["batch_create","batch_update","batch_delete"];
-const OPERATIONS = ["query","get","create","update","delete","file_read","file_upload",...RELATION_OPERATIONS,...BATCH_OPERATIONS];
+const OPERATIONS = ["query","get","create","update","delete","file_read","file_upload",...RELATION_OPERATIONS,...BATCH_OPERATIONS,...CONTENT_OPERATIONS];
 const object = x => x !== null && typeof x === "object" && !Array.isArray(x);
 const schemaString = pattern => ({type:"string",pattern});
 const recordId = schemaString("^(rec|per)_[A-Za-z0-9_-]+$");
@@ -49,12 +50,21 @@ export function delegationExecutionInputSchema() {
       modelKey:schemaString("^[a-z][a-z0-9_]{1,62}$"),
       operation:{oneOf:[{type:"string",enum:OPERATIONS},{type:"string",pattern:"^action:[a-z][a-z0-9_-]{0,62}$"}]},
       recordId,
+      entryId:schemaString("^cnt_[a-f0-9]{32}$"),
       data:{type:"object",description:"Canonical record payload: required model fields/types/enums are owned by the published LifeSpace Model Contract; do not guess them."},
     },
     allOf:[{oneOf:[
       ...RELATION_OPERATIONS.map(op=>branch(op,["targetDelegationId","data"],{targetDelegationId:schemaString("^dlg_[A-Za-z0-9_-]+$"),
         data:{type:"object",description:"Use the exact canonical approved relation input from describe_user_delegation."}})),
       ...BATCH_OPERATIONS.map(op=>({...branch(op,["data"],{data:{type:"object",description:"Use the exact Core Batch input from describe_user_delegation; matching base operation approval and repeatable lifetime for multiple items."}}),not:{anyOf:[{required:["recordId"]},{required:["targetDelegationId"]}]}})),
+      ...CONTENT_OPERATIONS.map(op=>{
+        const entry=["content_update","content_delete","content_file_read"].includes(op);
+        const dataRequired=!["content_list","content_file_read"].includes(op);
+        return {...branch(op,["recordId",...(entry?["entryId"]:[]),...(dataRequired?["data"]:[])],{
+          recordId:schemaString("^rec_[A-Za-z0-9_-]+$"),
+          ...(entry?{entryId:schemaString("^cnt_[a-f0-9]{32}$")}:{})
+        }),not:{anyOf:[{required:["targetDelegationId"]},...(!entry?[{required:["entryId"]}]:[]),...(op==="content_file_read"?[{required:["data"]}]:[])]}};
+      }),
       branch("file_read",["recordId","data"],{recordId,data:fileReadData}),
       branch("file_upload",["data"],{data:{oneOf:[uploadBegin,uploadComplete]}}),
       branch("get",["recordId"],{recordId}),
@@ -66,7 +76,7 @@ export function delegationExecutionInputSchema() {
         operation:{type:"string",pattern:"^action:[a-z][a-z0-9_-]{0,62}$"},
         recordId,data:{type:"object"},
       }},
-    ]}],
+    ]},{if:{properties:{operation:{enum:CONTENT_OPERATIONS}}},else:{not:{required:["entryId"]}}}],
   };
 }
 const problem = (code,fieldPath,repair) => ({code,fieldPath,repair});
@@ -89,7 +99,7 @@ const absent = (args,key) => args[key]!==undefined?unexpected(key):null;
 /** Diagnose caller-supplied structure only; never examine Core state or infer access. */
 export function delegationExecutionArgumentProblem(args) {
   if(!object(args))return invalid("$","Provide a JSON object of execution arguments.");
-  const unknown=keys(args,["delegationId","targetDelegationId","modelKey","operation","recordId","data"],"");
+  const unknown=keys(args,["delegationId","targetDelegationId","modelKey","operation","recordId","entryId","data"],"");
   if(unknown)return unknown;
   if(args.delegationId===undefined)return missing("delegationId",requiredText("delegationId"));
   if(!DELEGATION.test(args.delegationId))return invalid("delegationId","Use the exact dlg_* ID returned by Account approval for this operation.");
@@ -99,6 +109,18 @@ export function delegationExecutionArgumentProblem(args) {
   if(!OPERATIONS.includes(args.operation)&&!ACTION.test(args.operation))
     return invalid("operation","Choose a supported operation from the approved request.");
   const op=args.operation;
+  if(CONTENT_OPERATIONS.includes(op)){
+    if(args.targetDelegationId!==undefined)return unexpected("targetDelegationId");
+    if(args.modelKey==="person")return invalid("modelKey","Content requires an eligible published model.");
+    if(typeof args.recordId!=="string"||!/^rec_[A-Za-z0-9_-]+$/u.test(args.recordId))return invalid("recordId","Use the parent rec_* ID.");
+    if(["content_update","content_delete","content_file_read"].includes(op)){
+      if(typeof args.entryId!=="string"||!/^cnt_[a-f0-9]{32}$/u.test(args.entryId))return invalid("entryId","Use the exact Content entry ID.");
+    }else if(args.entryId!==undefined)return unexpected("entryId");
+    if(op==="content_file_read")return absent(args,"data");
+    if(op==="content_list"&&args.data===undefined)return null;
+    return validData(args);
+  }
+  if(args.entryId!==undefined)return unexpected("entryId");
   if(RELATION_OPERATIONS.includes(op)){
     if(args.targetDelegationId===undefined)return missing("targetDelegationId","Use the independently approved target get Delegation.");
     if(typeof args.targetDelegationId!=="string"||!DELEGATION.test(args.targetDelegationId)||args.targetDelegationId===args.delegationId)
