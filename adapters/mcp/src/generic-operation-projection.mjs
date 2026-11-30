@@ -4,7 +4,7 @@ const OP_REF=/^op_[a-f0-9]{64}$/u;
 const SPACE=/^spc_[A-Za-z0-9_-]+$/u;
 const MODEL=/^[a-z][a-z0-9_]{1,62}$/u;
 const ACTION=/^action:([a-z][a-z0-9_-]{0,62})$/u;
-const SIMPLE=new Set(["query","get","create","update","delete","batch_create","batch_update","batch_delete","file_read","file_upload","relation_create","relation_get","relation_query","relation_delete"]);
+const SIMPLE=new Set(["query","get","create","update","delete","batch_create","batch_update","batch_delete","file_read","file_upload","content_list","content_create","content_update","content_delete","content_file_read","content_file_upload", "relation_create","relation_get","relation_query","relation_delete"]);
 const TOOL=/^[A-Za-z0-9_.-]{1,128}$/u;
 const MAX=224;
 export function projectCoreOperationCatalog(payload,spaceId) {
@@ -29,8 +29,8 @@ export function projectCoreOperationCatalog(payload,spaceId) {
       ||(row.requiredScopes.length!==1&&row.requiredScopes.length!==2)
       ||row.requiredScopes[0]!=="resources:read"
       ||(row.requiredScopes.length===2&&row.requiredScopes[1]!=="resources:write")
-      ||(["query","get","file_read","relation_get","relation_query"].includes(row.operation)&&row.requiredScopes.length!==1)
-      ||(["create","update","delete","batch_create","batch_update","batch_delete","file_upload","relation_create","relation_delete"].includes(row.operation)&&row.requiredScopes.length!==2)
+      ||(["query","get","file_read","content_list","content_file_read","relation_get","relation_query"].includes(row.operation)&&row.requiredScopes.length!==1)
+      ||(["create","update","delete","batch_create","batch_update","batch_delete","file_upload","content_create","content_update","content_delete","content_file_upload","relation_create","relation_delete"].includes(row.operation)&&row.requiredScopes.length!==2)
       ||refs.has(row.operationRef))throw Error("Invalid or duplicate Core operation");
     refs.add(row.operationRef);
     const action=ACTION.exec(row.operation||"");
@@ -43,13 +43,13 @@ export function projectCoreOperationCatalog(payload,spaceId) {
     // from the current token's (possibly narrower) scopes.
     const securitySchemes=[{type:"oauth2",scopes:[...row.requiredScopes]}];
     projected.tools.push({name,title:row.title,description:row.description,
-      annotations:{readOnlyHint:read&&!action,destructiveHint:["update","delete","batch_update","batch_delete"].includes(row.operation)
-        ||Boolean(action),idempotentHint:read&&!action&&row.operation!=="file_read",openWorldHint:false},
+      annotations:{readOnlyHint:read&&!action,destructiveHint:["update","delete","batch_update","batch_delete","content_update","content_delete"].includes(row.operation)
+        ||Boolean(action),idempotentHint:read&&!action&&!["file_read","content_file_read"].includes(row.operation),openWorldHint:false},
       securitySchemes,_meta:{securitySchemes:structuredClone(securitySchemes)},
       inputSchema:structuredClone(row.inputSchema)});
     projected.bindings[name]={kind:"core-operation",spaceId,
       modelKey:row.modelKey,operationRef:row.operationRef,
-      requiredScopes:[...row.requiredScopes]};
+      requiredScopes:[...row.requiredScopes],...(row.operation.startsWith("content_")?{contentOperation:row.operation}:{})};
   }
   projected.tools.sort((a,b)=>a.name.localeCompare(b.name));
   return projected;
@@ -63,7 +63,8 @@ export function buildCoreOperation(binding,args){
       &&!(binding.requiredScopes.length===2&&binding.requiredScopes[1]==="resources:write"))
     ||!args||typeof args!=="object"||Array.isArray(args)
     ||args.spaceId!==binding.spaceId
-    ||Object.keys(args).some(k=>!["spaceId","recordId","data"].includes(k))
+    ||Object.keys(args).some(k=>!(binding.contentOperation?["spaceId","recordId","entryId","data"]:["spaceId","recordId","data"]).includes(k))
+    ||(args.entryId!==undefined&&(typeof args.entryId!=="string"||!/^cnt_[a-f0-9]{32}$/u.test(args.entryId)))
     ||(args.recordId!==undefined&&(typeof args.recordId!=="string"||args.recordId.length>160))
     ||(args.data!==undefined&&(!args.data||typeof args.data!=="object"||Array.isArray(args.data))))
     throw Error("Invalid generic operation request");

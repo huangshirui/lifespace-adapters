@@ -116,3 +116,15 @@ test("Native Batch is a Core schema projection and exactly one generic invocatio
     assert.throws(()=>projectCoreOperationCatalog({operations:[{...row,requiredScopes:["resources:read"]}]},spaceId));
   }
 });
+
+test("opt-in Content descriptors project unchanged and forward the exact entry selector",()=>{
+  const row={...operation("sample_model","content_update",51),inputSchema:{type:"object",properties:{spaceId:{type:"string",enum:[spaceId]},recordId:{type:"string"},entryId:{type:"string"},data:{type:"object"}},required:["spaceId","recordId","entryId","data"]}};
+  const p=projectCoreOperationCatalog({operations:[row]},spaceId);
+  const name="lifespace.content_update.sample_model";
+  assert.deepEqual(p.tools[0].inputSchema,row.inputSchema);
+  const args={spaceId,recordId:"rec_synthetic",entryId:"cnt_"+"a".repeat(32),data:{version:1,title:"Example"}};
+  assert.deepEqual(buildCoreOperation(p.bindings[name],args).body,{arguments:args});
+  assert.throws(()=>projectCoreOperationCatalog({operations:[{...row,requiredScopes:["resources:read"]}]},spaceId));
+  assert.throws(()=>buildCoreOperation(p.bindings[name],{...args,entryId:"bad"}));
+  assert.deepEqual(projectCoreOperationCatalog({operations:[]},spaceId).tools,[]);
+});
