@@ -1802,3 +1802,89 @@ test("OAuth MCP Batch direct and represented calls forward once and preserve the
   const refused=await (await call(denied,"lifespace.execute_user_delegation",{...args,data})).json();
   assert.equal(refused.result.isError,true);assert.ok(!JSON.stringify(refused).includes("private denial"));
 });
+
+
+test("full current operation catalogs above 128 KiB retain schemas, scopes and fresh authority", async () => {
+  const f = connectedFixture({modelCount: 12, mutations: true,
+    advertisedAccess:["read","write"], oauthScopes:"resources:read resources:write",
+    mcpOperations:["query","get","create","update","delete","batch_create","batch_update","batch_delete"]});
+  const original=f.env.CORE.fetch;
+  let catalogBytes=0;
+  f.env.CORE.fetch=async(url,init)=>{
+    const response=await original(url,init);
+    if(!new URL(url).pathname.endsWith("/_discovery/operations") || !response.ok) return response;
+    const payload=await response.json();
+    if(!new URL(url).searchParams.has("modelKey")){
+      for(const row of payload.data.operations){
+        row.inputSchema.properties.spaceId.description="Synthetic schema documentation. ".repeat(80);
+      }
+      catalogBytes=new TextEncoder().encode(JSON.stringify(payload)).length;
+    }
+    return Response.json(payload);
+  };
+  for(const makeRequest of [rpc,modernRpc]){
+    const response=await handleIdentityOAuthMcp(makeRequest("tools/list"),f.env);
+    assert.equal(response.status,200);
+    assert.ok(catalogBytes>128*1024 && catalogBytes<2*1024*1024);
+    const tools=(await response.json()).result.tools;
+    assert.equal(tools.length,96);
+    const create=tools.find(t=>t.name==="lifespace.create.task_00");
+    assert.deepEqual(create.inputSchema.properties.spaceId.enum,["spc_synthetic"]);
+    assert.deepEqual(create.securitySchemes[0].scopes,["resources:read","resources:write"]);
+    assert.ok(tools.some(t=>t.name==="lifespace.batch_create.task_11"));
+  }
+  f.revokeOAuth();
+  const denied=await handleIdentityOAuthMcp(rpc("tools/list"),f.env);
+  assert.equal(denied.status,401);
+});
+
+test("full catalog byte limit is inclusive; oversized and filtered results fail closed", async () => {
+  const f=connectedFixture();
+  const original=f.env.CORE.fetch;
+  let size=2*1024*1024;
+  f.env.CORE.fetch=async(url,init)=>{
+    const response=await original(url,init);
+    if(!new URL(url).pathname.endsWith("/_discovery/operations") || !response.ok) return response;
+    const payload=await response.json();
+    const row=payload.data.operations[0];
+    row.inputSchema.properties.spaceId.description="";
+    const baseBytes=new TextEncoder().encode(JSON.stringify(payload)).length;
+    // Non-ASCII text proves the limit counts UTF-8 bytes, not characters.
+    const n=size-baseBytes;
+    row.inputSchema.properties.spaceId.description="界".repeat(Math.floor(n/3))+"x".repeat(n%3);
+    const body=JSON.stringify(payload);
+    assert.equal(new TextEncoder().encode(body).length,size);
+    return new Response(body,{headers:{"content-type":"application/json"}});
+  };
+  const atLimit=await handleIdentityOAuthMcp(rpc("tools/list"),f.env);
+  assert.equal(atLimit.status,200);
+  assert.equal((await atLimit.json()).result.tools.length,1);
+  size+=1;
+  const overLimit=await handleIdentityOAuthMcp(rpc("tools/list"),f.env);
+  assert.equal(overLimit.status,503);
+  assert.deepEqual(await overLimit.json(),{error:"CORE_RESULT_TOO_LARGE"});
+  size=128*1024+1;
+  const filtered=await handleIdentityOAuthMcp(rpc("tools/call",{
+    params:{name:"lifespace.query.task",arguments:{spaceId:"spc_synthetic"}},
+  }),f.env);
+  assert.equal(filtered.status,503);
+  assert.deepEqual(await filtered.json(),{error:"CORE_RESULT_TOO_LARGE"});
+});
+
+test("business results retain the 128 KiB byte limit independently of catalog size", async () => {
+  const f=connectedFixture();
+  const original=f.env.CORE.fetch;
+  f.env.CORE.fetch=async(url,init)=>{
+    const response=await original(url,init);
+    if(!new URL(url).pathname.endsWith("/invoke") || !response.ok) return response;
+    return Response.json({data:{items:[{title:"界".repeat(50000)}]}});
+  };
+  const response=await handleIdentityOAuthMcp(rpc("tools/call",{
+    params:{name:"lifespace.query.task",arguments:{spaceId:"spc_synthetic"}},
+  }),f.env);
+  assert.equal(response.status,200);
+  const result=(await response.json()).result;
+  assert.equal(result.isError,true);
+  assert.equal(result.content[0].text,"CORE_RESULT_TOO_LARGE");
+  assert.equal(result.structuredContent,undefined);
+});
