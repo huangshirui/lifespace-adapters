@@ -8,6 +8,7 @@ const MCP_PATH_PATTERN = /^\/mcp\/mcp_[a-f0-9]{32}$/u;
 const META_PATH = "/.well-known/oauth-protected-resource";
 const MAX_BODY_BYTES = 65536;
 const MAX_RESULT_BYTES = 131072;
+const MAX_CATALOG_BYTES = 2 * 1024 * 1024;
 const MAX_DISCOVERED_MODELS = 32;
 const MAX_TOKEN_LENGTH = 1024;
 const VERSION = "2025-11-25";
@@ -243,6 +244,35 @@ async function coreExecution(authorized, request, config, env, delegationId = nu
   return validateExecutionData(result?.data, authorized);
 }
 
+// Enforce the byte budget while consuming the stream, not after buffering
+// the entire response. Never trust Content-Length or return partial JSON.
+async function readBoundedCoreResult(response, limit) {
+  if (!response.body) return { raw: "" };
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const parts = [];
+  let bytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > limit) {
+        // Do not block the error path on cancellation of the upstream stream.
+        void reader.cancel().catch(() => {});
+        return { error: "CORE_RESULT_TOO_LARGE" };
+      }
+      parts.push(decoder.decode(value, { stream: true }));
+    }
+    parts.push(decoder.decode());
+    return { raw: parts.join("") };
+  } catch {
+    return { error: "CORE_UNAVAILABLE" };
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 async function coreJson(env, coreToken, path, method = "GET", body, delegationId = null, trustedResource = null, targetDelegationId = null) {
   const recordGet = method === "GET" && /^\/api\/v1\/spaces\/spc_[A-Za-z0-9_-]+\/models\/[a-z][a-z0-9_]{1,62}\/records\/rec_[A-Za-z0-9_-]+$/u.test(path);
   const mutationPath = /^\/api\/v1\/spaces\/spc_[A-Za-z0-9_-]+\/models\/[a-z][a-z0-9_]{1,62}\/records(?:\/rec_[A-Za-z0-9_-]+)?$/u.test(path)
@@ -367,13 +397,15 @@ async function coreJson(env, coreToken, path, method = "GET", body, delegationId
       : "CORE_UNAVAILABLE" };
   }
   if (response.status === 204) return { payload: { data: { deleted: true } } };
-  let raw;
-  try { raw = await response.text(); } catch { return { error: "CORE_UNAVAILABLE" }; }
-  if (new TextEncoder().encode(raw).length > MAX_RESULT_BYTES) {
-    return { error: "CORE_RESULT_TOO_LARGE" };
-  }
+  // Full authorized operation catalogs carry many independent input schemas.
+  // Only this exact unfiltered GET receives the catalog budget; filtered
+  // descriptors, eligibility metadata and business results keep 128 KiB.
+  const limit = genericCatalog && !catalogModel && !catalogOperation && !catalogMode
+    ? MAX_CATALOG_BYTES : MAX_RESULT_BYTES;
+  const result = await readBoundedCoreResult(response, limit);
+  if (result.error) return result;
   let payload;
-  try { payload = JSON.parse(raw); } catch { return { error: "CORE_INVALID_RESPONSE" }; }
+  try { payload = JSON.parse(result.raw); } catch { return { error: "CORE_INVALID_RESPONSE" }; }
   return { payload };
 }
 
